@@ -2,12 +2,14 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/go-logr/logr"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -131,7 +133,7 @@ func (r *RequirementHandler) setCacheHitStatus() {
 
 func (r *RequirementHandler) setCacheMissStatus() {
 	r.requirement.Status.Phase = v1alpha1.RequirementPhaseOperating
-	_ = r.rqutils.UpdateCondition(r.requirement, v1alpha1.RequirementConditionCachedOperationAcquired, metav1.ConditionTrue, v1alpha1.RequirementConditionReasonCacheMiss, "No cached operation available")
+	_ = r.rqutils.UpdateCondition(r.requirement, v1alpha1.RequirementConditionCachedOperationAcquired, metav1.ConditionFalse, v1alpha1.RequirementConditionReasonCacheMiss, "No cached operation available")
 }
 
 func (r *RequirementHandler) defaultCacheName() string {
@@ -197,21 +199,17 @@ func (r *RequirementHandler) EnsureCachedOperationAcquired(ctx context.Context) 
 		r.setCacheMissStatus()
 		return reconciler.RequeueOnErrorOrContinue(fmt.Errorf("failed to get operation %s: %w", r.requirement.Status.OperationName, err))
 	}
-	// already acquired
-	if _, ok := operation.Annotations[v1alpha1.OperationAcquiredAnnotationKey]; ok {
-		if len(operation.OwnerReferences) != 0 {
-			if operation.OwnerReferences[0].UID != r.requirement.UID {
-				// return error if owner is not this requirement
-				r.logger.V(1).Info("operation already acquired by other requirement", "operation", r.requirement.Status.OperationName)
-				r.setCacheMissStatus()
-				return reconciler.RequeueOnErrorOrContinue(r.client.Status().Update(ctx, r.requirement))
-			} else {
-				// set to ready status if the operation already acquired by this requirement
-				r.logger.V(1).Info("operation already acquired by this requirement", "operation", r.requirement.Status.OperationName)
-				r.setCacheHitStatus()
-				return reconciler.RequeueOnErrorOrStop(r.client.Status().Update(ctx, r.requirement))
-			}
-		}
+	// already acquired by this requirement
+	if metav1.IsControlledBy(operation, r.requirement) {
+		r.logger.V(1).Info("operation already acquired by this requirement", "operation", r.requirement.Status.OperationName)
+		r.setCacheHitStatus()
+		return reconciler.RequeueOnErrorOrStop(r.client.Status().Update(ctx, r.requirement))
+	}
+	// only an unacquired Operation controlled by this requirement's Cache can be acquired
+	if !r.isAcquirableCachedOperation(operation) {
+		r.logger.V(1).Info("operation is already acquired or not controlled by the cache", "operation", r.requirement.Status.OperationName)
+		r.setCacheMissStatus()
+		return reconciler.RequeueOnErrorOrContinue(r.client.Status().Update(ctx, r.requirement))
 	}
 	// if operation not acquired, acquire it
 	if err := r.acquireCachedOperation(ctx, operation); err != nil {
@@ -223,12 +221,34 @@ func (r *RequirementHandler) EnsureCachedOperationAcquired(ctx context.Context) 
 	return reconciler.RequeueOnErrorOrContinue(r.client.Status().Update(ctx, r.requirement))
 }
 
+// isAcquirableCachedOperation reports whether the operation is controlled by the Cache of this
+// requirement and has not been acquired yet.
+func (r *RequirementHandler) isAcquirableCachedOperation(operation *v1alpha1.Operation) bool {
+	if _, acquired := operation.Annotations[v1alpha1.OperationAcquiredAnnotationKey]; acquired {
+		return false
+	}
+	owner := metav1.GetControllerOf(operation)
+	if owner == nil || owner.Kind != "Cache" || owner.Name != r.defaultCacheName() {
+		return false
+	}
+	gv, err := schema.ParseGroupVersion(owner.APIVersion)
+	return err == nil && gv.Group == v1alpha1.GroupVersion.Group
+}
+
 func (r *RequirementHandler) acquireCachedOperation(ctx context.Context, operation *v1alpha1.Operation) error {
+	if operation.Annotations == nil {
+		operation.Annotations = map[string]string{}
+	}
 	operation.Annotations[v1alpha1.OperationAcquiredAnnotationKey] = time.Now().Format(time.RFC3339)
 	operation.OwnerReferences = []metav1.OwnerReference{r.ownerReference()}
 	return r.client.Update(ctx, operation)
 }
 
+// ErrOperationNotOwned is returned when the named Operation exists but is not controlled by the Requirement.
+var ErrOperationNotOwned = errors.New("operation is not controlled by this requirement")
+
+// getOperation returns the Operation named in the requirement status. It returns ErrOperationNotOwned
+// if that Operation is not controlled by this requirement.
 func (r *RequirementHandler) getOperation() (*v1alpha1.Operation, error) {
 	namespacedName := types.NamespacedName{
 		Name:      r.requirement.Status.OperationName,
@@ -238,6 +258,9 @@ func (r *RequirementHandler) getOperation() (*v1alpha1.Operation, error) {
 	operation := &v1alpha1.Operation{}
 	if err := r.client.Get(context.Background(), namespacedName, operation); err != nil {
 		return nil, fmt.Errorf("failed to get operation %s: %w", r.requirement.Status.OperationName, err)
+	}
+	if !metav1.IsControlledBy(operation, r.requirement) {
+		return nil, fmt.Errorf("operation %s: %w", operation.Name, ErrOperationNotOwned)
 	}
 	return operation, nil
 }
@@ -289,7 +312,12 @@ func (r *RequirementHandler) EnsureOperationReady(ctx context.Context) (reconcil
 		r.requirement.Status.OperationName = r.requirement.Name // reset operation name to requirement name
 	}
 	// check operation status
-	if op, err := r.getOperation(); err == nil {
+	op, err := r.getOperation()
+	if errors.Is(err, ErrOperationNotOwned) {
+		r.recorder.Event(r.requirement, "Warning", "OperationNotOwned", err.Error())
+		return reconciler.RequeueWithError(err)
+	}
+	if err == nil {
 		r.logger.V(1).Info("requirement operation found", "operation", op.Name)
 		if op.Status.Phase == v1alpha1.OperationPhaseReconciled {
 			r.logger.Info("operation is reconciled, set requirement to ready", "operationName", op.Name, "operationId", op.Status.OperationID)

@@ -25,6 +25,8 @@ type AppdeploymentHandlerContextKey struct{}
 
 var (
 	ErrJobFailed = errors.New("job failed")
+	// ErrJobNotOwned is returned when a Job with the expected name exists but is not controlled by the AppDeployment.
+	ErrJobNotOwned = errors.New("job is not controlled by this appdeployment")
 )
 
 //go:generate mockgen -destination=./mocks/mock_appdeployment.go -package=mocks github.com/Azure/operation-cache-controller/internal/handler AppDeploymentHandlerInterface
@@ -161,6 +163,12 @@ func (a *AppDeploymentHandler) initializeJobAndAwaitCompletion(ctx context.Conte
 			return fmt.Errorf("failed to create job %s: %w", jobTemplate.Name, err)
 		}
 		return errJobNotCompleted // requeue
+	}
+
+	// only act on a Job controlled by this AppDeployment
+	if a.appDeployment.UID == "" || !metav1.IsControlledBy(job, a.appDeployment) {
+		a.recorder.Event(a.appDeployment, "Warning", "JobNotOwned", fmt.Sprintf("job %s exists but is not controlled by this appdeployment", job.Name))
+		return fmt.Errorf("%w: %s", ErrJobNotOwned, job.Name)
 	}
 
 	// check if the job is running
