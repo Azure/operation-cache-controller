@@ -19,6 +19,7 @@ import (
 	"github.com/Azure/operation-cache-controller/api/v1alpha1"
 	ctlutils "github.com/Azure/operation-cache-controller/internal/utils/controller"
 	mockpkg "github.com/Azure/operation-cache-controller/internal/utils/mocks"
+	"github.com/Azure/operation-cache-controller/internal/utils/ptr"
 	"github.com/Azure/operation-cache-controller/internal/utils/reconciler"
 )
 
@@ -294,10 +295,36 @@ func TestRequirementAdapter_EnsureCacheExisted(t *testing.T) {
 	})
 }
 
+const (
+	testRequirementUID = types.UID("test-uid")
+	testCacheKey       = "test-cache-key"
+)
+
+// testCacheControllerRef returns a controller reference to the Cache named after testCacheKey.
+func testCacheControllerRef() metav1.OwnerReference {
+	return metav1.OwnerReference{
+		APIVersion: v1alpha1.GroupVersion.String(),
+		Kind:       "Cache",
+		Name:       "cache-" + testCacheKey,
+		UID:        "test-cache-uid",
+		Controller: ptr.Of(true),
+	}
+}
+
+// testRequirementControllerRef returns a controller reference to the given requirement.
+func testRequirementControllerRef(requirement *v1alpha1.Requirement) metav1.OwnerReference {
+	return metav1.OwnerReference{
+		APIVersion: v1alpha1.GroupVersion.String(),
+		Kind:       "Requirement",
+		Name:       requirement.Name,
+		UID:        requirement.UID,
+		Controller: ptr.Of(true),
+	}
+}
+
 func TestRequirementAdapter_EnsureCachedOperationAcquired(t *testing.T) {
 	ctx := context.Background()
 	logger := log.FromContext(ctx)
-	testRequirementUID := types.UID("test-uid")
 
 	mockCtrl := gomock.NewController(t)
 	mockClient := mockpkg.NewMockClient(mockCtrl)
@@ -344,6 +371,7 @@ func TestRequirementAdapter_EnsureCachedOperationAcquired(t *testing.T) {
 				Kind:       "Requirement",
 				Name:       requirement.Name,
 				UID:        requirement.UID,
+				Controller: ptr.Of(true),
 			},
 		}
 
@@ -398,9 +426,11 @@ func TestRequirementAdapter_EnsureCachedOperationAcquired(t *testing.T) {
 		requirement.UID = testRequirementUID
 		requirement.Status.OperationName = testOperationName
 		requirement.Status.Phase = v1alpha1.RequirementPhaseCacheChecking
+		requirement.Status.CacheKey = testCacheKey
 		adapter := NewRequirementHandler(ctx, requirement, logger, mockClient, mockRecorder)
 		operation := validOperation.DeepCopy()
 		operation.Annotations = map[string]string{}
+		operation.OwnerReferences = []metav1.OwnerReference{testCacheControllerRef()}
 
 		mockClient.EXPECT().Get(ctx, gomock.Any(), gomock.AssignableToTypeOf(&v1alpha1.Operation{}), gomock.Any()).DoAndReturn(func(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			*obj.(*v1alpha1.Operation) = *operation
@@ -436,9 +466,11 @@ func TestRequirementAdapter_EnsureCachedOperationAcquired(t *testing.T) {
 		requirement.UID = testRequirementUID
 		requirement.Status.OperationName = testOperationName
 		requirement.Status.Phase = v1alpha1.RequirementPhaseCacheChecking
+		requirement.Status.CacheKey = testCacheKey
 		adapter := NewRequirementHandler(ctx, requirement, logger, mockClient, mockRecorder)
 		operation := validOperation.DeepCopy()
 		operation.Annotations = map[string]string{}
+		operation.OwnerReferences = []metav1.OwnerReference{testCacheControllerRef()}
 
 		mockClient.EXPECT().Get(ctx, gomock.Any(), gomock.AssignableToTypeOf(&v1alpha1.Operation{}), gomock.Any()).DoAndReturn(func(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			*obj.(*v1alpha1.Operation) = *operation
@@ -492,7 +524,9 @@ func TestRequirementAdapter_EnsureOperationReady(t *testing.T) {
 		requirement.Status.OperationName = testOperationName
 		requirement.Status.Phase = v1alpha1.RequirementPhaseReady
 		requirement.Status.CacheKey = "test-cache-key"
+		requirement.UID = testRequirementUID
 		operaition := validOperation.DeepCopy()
+		operaition.OwnerReferences = []metav1.OwnerReference{testRequirementControllerRef(requirement)}
 
 		mockClient.EXPECT().Get(ctx, gomock.Any(), gomock.AssignableToTypeOf(&v1alpha1.Operation{}), gomock.Any()).DoAndReturn(func(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			*obj.(*v1alpha1.Operation) = *operaition
@@ -526,7 +560,9 @@ func TestRequirementAdapter_EnsureOperationReady(t *testing.T) {
 		requirement.Status.OperationName = testOperationName
 		requirement.Status.Phase = v1alpha1.RequirementPhaseOperating
 
+		requirement.UID = testRequirementUID
 		operation := validOperation.DeepCopy()
+		operation.OwnerReferences = []metav1.OwnerReference{testRequirementControllerRef(requirement)}
 		operation.Status.Phase = v1alpha1.OperationPhaseReconciling
 
 		mockClient.EXPECT().Get(ctx, gomock.Any(), gomock.AssignableToTypeOf(&v1alpha1.Operation{}), gomock.Any()).DoAndReturn(func(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -546,7 +582,9 @@ func TestRequirementAdapter_EnsureOperationReady(t *testing.T) {
 		requirement := validRequirement.DeepCopy()
 		requirement.Status.OperationName = testOperationName
 		requirement.Status.Phase = v1alpha1.RequirementPhaseOperating
+		requirement.UID = testRequirementUID
 		operation := validOperation.DeepCopy()
+		operation.OwnerReferences = []metav1.OwnerReference{testRequirementControllerRef(requirement)}
 		operation.Status.Phase = v1alpha1.OperationPhaseReconciled
 
 		mockClient.EXPECT().Get(ctx, gomock.Any(), gomock.AssignableToTypeOf(&v1alpha1.Operation{}), gomock.Any()).DoAndReturn(func(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {

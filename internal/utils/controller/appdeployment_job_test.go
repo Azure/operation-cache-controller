@@ -101,12 +101,12 @@ func TestGetProvisionJobName(t *testing.T) {
 		{
 			name:     "App name exceeds max length",
 			appName:  "op1234567890-a-very-long-application-name-exceeding-limit",
-			expected: "provision-op1234567890-a-very-long-application-name-exceeding-l",
+			expected: "provision-op1234567890-a-very-long-application-name-ex-6953183f",
 		},
 		{
 			name:     "Operation ID exceeds max length",
 			appName:  "operationid1234567890123456789012345678901234567890-my-application",
-			expected: "provision-operationid1234567890123456789012345678901234567890-m",
+			expected: "provision-operationid123456789012345678901234567890123-0cd02c95",
 		},
 	}
 
@@ -138,12 +138,12 @@ func TestGetTeardownJobName(t *testing.T) {
 		{
 			name:     "App name exceeds max length",
 			appName:  "op1234567890-a-very-long-application-name-exceeding-limit",
-			expected: "teardown-op1234567890-a-very-long-application-name-exceeding-li",
+			expected: "teardown-op1234567890-a-very-long-application-name-exc-6953183f",
 		},
 		{
 			name:     "Operation ID exceeds max length",
 			appName:  "operationid1234567890123456789012345678901234567890-my-application",
-			expected: "teardown-operationid1234567890123456789012345678901234567890-my",
+			expected: "teardown-operationid1234567890123456789012345678901234-0cd02c95",
 		},
 	}
 
@@ -248,4 +248,27 @@ func TestOperationScopedAppDeployment_LengthConstraints(t *testing.T) {
 				len(result), MaxResourceNameLength, tc.appNameLen, tc.opIdLen)
 		}
 	}
+}
+
+func TestValidJobName(t *testing.T) {
+	t.Run("short names are kept as is", func(t *testing.T) {
+		assert.Equal(t, "provision-app", validJobName("app", JobTypeProvision))
+		exact := strings.Repeat("a", MaxResourceNameLength-len(JobTypeProvision)-1)
+		assert.Equal(t, JobTypeProvision+"-"+exact, validJobName(exact, JobTypeProvision))
+	})
+
+	t.Run("long names sharing a prefix do not map to the same job name", func(t *testing.T) {
+		prefix := strings.Repeat("a", MaxResourceNameLength)
+		nameA := validJobName(prefix+"-v1", JobTypeProvision)
+		nameB := validJobName(prefix+"-v2", JobTypeProvision)
+		assert.NotEqual(t, nameA, nameB)
+		assert.LessOrEqual(t, len(nameA), MaxResourceNameLength)
+		assert.LessOrEqual(t, len(nameB), MaxResourceNameLength)
+		assert.True(t, strings.HasPrefix(nameA, JobTypeProvision+"-"))
+	})
+
+	t.Run("long names are stable", func(t *testing.T) {
+		name := strings.Repeat("b", 80)
+		assert.Equal(t, validJobName(name, JobTypeTeardown), validJobName(name, JobTypeTeardown))
+	})
 }

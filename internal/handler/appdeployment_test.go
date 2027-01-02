@@ -18,6 +18,7 @@ import (
 
 	"github.com/Azure/operation-cache-controller/api/v1alpha1"
 	mockpkg "github.com/Azure/operation-cache-controller/internal/utils/mocks"
+	"github.com/Azure/operation-cache-controller/internal/utils/ptr"
 	"github.com/Azure/operation-cache-controller/internal/utils/reconciler"
 )
 
@@ -46,12 +47,27 @@ func newTestJobSpec() batchv1.JobSpec {
 	}
 }
 
+const testAppDeploymentUID = "test-appdeployment-uid"
+
 var validAppDeployment = &v1alpha1.AppDeployment{
+	ObjectMeta: metav1.ObjectMeta{
+		UID: testAppDeploymentUID,
+	},
 	Spec: v1alpha1.AppDeploymentSpec{
 		Provision: newTestJobSpec(),
 		Teardown:  newTestJobSpec(),
 		OpId:      testOpId,
 	},
+}
+
+// testJobOwnerRefs returns owner references marking a Job as controlled by validAppDeployment.
+func testJobOwnerRefs() []metav1.OwnerReference {
+	return []metav1.OwnerReference{{
+		APIVersion: v1alpha1.GroupVersion.String(),
+		Kind:       "AppDeployment",
+		UID:        testAppDeploymentUID,
+		Controller: ptr.Of(true),
+	}}
 }
 
 func TestNewAppDeploymentAdapter(t *testing.T) {
@@ -496,8 +512,9 @@ func TestAppDeploymentAdapter_EnsureDeployingFinished(t *testing.T) {
 					},
 
 					ObjectMeta: metav1.ObjectMeta{
-						Name:      "test-job",
-						Namespace: "default",
+						Name:            "test-job",
+						Namespace:       "default",
+						OwnerReferences: testJobOwnerRefs(),
 					},
 				}
 				return nil
@@ -548,8 +565,9 @@ func TestAppDeploymentAdapter_EnsureDeployingFinished(t *testing.T) {
 			},
 
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      "test-job",
-				Namespace: "default",
+				Name:            "test-job",
+				Namespace:       "default",
+				OwnerReferences: testJobOwnerRefs(),
 			},
 		}
 		mockCtrl := gomock.NewController(t)
@@ -621,8 +639,9 @@ func TestAppDeploymentAdapter_EnsureDeployingFinished_FailedJobRecreateErrors(t 
 				Failed: 1,
 			},
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      "test-job",
-				Namespace: "default",
+				Name:            "test-job",
+				Namespace:       "default",
+				OwnerReferences: testJobOwnerRefs(),
 			},
 		}
 
@@ -666,8 +685,9 @@ func TestAppDeploymentAdapter_EnsureDeployingFinished_FailedJobRecreateErrors(t 
 				Failed: 1,
 			},
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      "test-job",
-				Namespace: "default",
+				Name:            "test-job",
+				Namespace:       "default",
+				OwnerReferences: testJobOwnerRefs(),
 			},
 		}
 
@@ -716,8 +736,9 @@ func TestAppDeploymentAdapter_EnsureTeardownFinished(t *testing.T) {
 		},
 
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-job",
-			Namespace: "default",
+			Name:            "test-job",
+			Namespace:       "default",
+			OwnerReferences: testJobOwnerRefs(),
 		},
 	}
 
@@ -737,8 +758,9 @@ func TestAppDeploymentAdapter_EnsureTeardownFinished(t *testing.T) {
 		},
 
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-job",
-			Namespace: "default",
+			Name:            "test-job",
+			Namespace:       "default",
+			OwnerReferences: testJobOwnerRefs(),
 		},
 	}
 
@@ -867,6 +889,9 @@ func TestAppDeploymentAdapter_EnsureTeardownFinished_JobErrors(t *testing.T) {
 		adapter := NewAppDeploymentHandler(ctx, appDeployment, logger, mockClient, mockRecorder)
 
 		succeededJob := &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{
+				OwnerReferences: testJobOwnerRefs(),
+			},
 			Status: batchv1.JobStatus{
 				Conditions: []batchv1.JobCondition{
 					{

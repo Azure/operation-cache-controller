@@ -2,6 +2,8 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -22,13 +24,20 @@ var (
 	MaxAppNameLength        int   = 36
 )
 
+// validJobName returns jobType-appName when it fits in MaxResourceNameLength. Longer names are
+// truncated and suffixed with a short hash of appName so that different AppDeployments sharing a
+// long prefix get different Job names.
 func validJobName(appName, jobType string) string {
 	originName := jobType + "-" + appName
-	if len(originName) > MaxResourceNameLength {
-		return originName[:MaxResourceNameLength]
+	if len(originName) <= MaxResourceNameLength {
+		return originName
 	}
-	return originName
+	sum := sha256.Sum256([]byte(appName))
+	suffix := "-" + hex.EncodeToString(sum[:])[:jobNameHashLength]
+	return originName[:MaxResourceNameLength-len(suffix)] + suffix
 }
+
+const jobNameHashLength = 8
 
 func ProvisionJobFromAppDeploymentSpec(appDeployment *v1alpha1.AppDeployment) *batchv1.Job {
 	return jobFromAppDeploymentSpec(appDeployment, JobTypeProvision)
